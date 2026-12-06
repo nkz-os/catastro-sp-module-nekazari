@@ -333,6 +333,20 @@ def compute_enclosures(geometry: dict, client: Optional[FegaClient] = None,
     return result
 
 
+def _delete_enclosures(orion, parcel_urn: str) -> None:
+    """Remove the stored enclosures under every name; an absent name (404) is fine."""
+    for name in ATTR_ALIASES:
+        try:
+            orion.delete_entity_attr(parcel_urn, name)
+        except requests.HTTPError as exc:
+            if getattr(exc.response, 'status_code', None) != 404:
+                raise
+
+
+def retrieved_payload(now: datetime) -> dict:
+    return {'type': 'Property', 'value': {'@type': 'DateTime', '@value': _iso(now)}}
+
+
 def attribute_payload(enclosures: list[dict]) -> dict:
     return {
         'type': 'Property',
@@ -398,9 +412,17 @@ def refresh_parcel(tenant_id: str, parcel_urn: str, geometry: Optional[dict] = N
             return {'status': 'skipped', 'reason': 'no_geometry'}
         if not is_in_spain(geometry):
             return {'status': 'skipped', 'reason': 'outside_spain'}
+        now = now or datetime.now(timezone.utc)
         enclosures = compute_enclosures(geometry, client, now)
-        orion.append_entity_attrs(parcel_urn, {ATTR_NAME: attribute_payload(enclosures)},
-                                  overwrite=True)
+        retrieved = {RETRIEVED_ATTR: retrieved_payload(now)}
+        if enclosures:
+            orion.append_entity_attrs(
+                parcel_urn, {ATTR_NAME: attribute_payload(enclosures), **retrieved}, overwrite=True)
+        else:
+            # Removed first: if the date cannot be written afterwards the parcel reads
+            # as not retrieved yet (retried), never as a stale list.
+            _delete_enclosures(orion, parcel_urn)
+            orion.append_entity_attrs(parcel_urn, retrieved, overwrite=True)
         _log('refresh', tenant=tenant_id, parcel=parcel_urn, status='updated',
              enclosures=len(enclosures), ms=int((time.time() - started) * 1000))
         return {'status': 'updated', 'enclosures': enclosures}

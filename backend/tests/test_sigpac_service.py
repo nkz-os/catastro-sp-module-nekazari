@@ -234,7 +234,10 @@ class TestRefresh:
         assert urn == self.URN
         assert attrs['sigpacEnclosures']['source']['value'] == 'fega_sigpac'
         assert len(attrs['sigpacEnclosures']['value']) == 4
+        assert attrs['sigpacRetrievedAt'] == {
+            'type': 'Property', 'value': {'@type': 'DateTime', '@value': sp._iso(NOW)}}
         assert orion.append_entity_attrs.call_args.kwargs == {'overwrite': True}
+        orion.delete_entity_attr.assert_not_called()
 
     def test_fega_failure_does_not_write(self):
         orion = MagicMock()
@@ -253,11 +256,37 @@ class TestRefresh:
         c.candidates_in_bbox.assert_not_called()
         orion.append_entity_attrs.assert_not_called()
 
-    def test_empty_result_overwrites_with_empty_list(self):
+    def test_empty_result_stores_only_the_retrieval_date(self):
+        # The context broker refuses an empty array: none overlapping = enclosures
+        # absent (a previous value removed under every name) + the retrieval date.
         orion = MagicMock()
-        sp.refresh_parcel('acme', self.URN, geometry=PARCEL, client=FakeClient(features=[]),
-                          orion=orion)
-        assert orion.append_entity_attrs.call_args.args[1]['sigpacEnclosures']['value'] == []
+        r = sp.refresh_parcel('acme', self.URN, geometry=PARCEL, client=FakeClient(features=[]),
+                              orion=orion, now=NOW)
+        assert r == {'status': 'updated', 'enclosures': []}
+        calls = [c[0] for c in orion.mock_calls]
+        assert calls == ['delete_entity_attr'] * len(sp.ATTR_ALIASES) + ['append_entity_attrs']
+        assert [c.args for c in orion.delete_entity_attr.call_args_list] == [
+            (self.URN, name) for name in sp.ATTR_ALIASES]
+        urn, attrs = orion.append_entity_attrs.call_args.args
+        assert attrs == {'sigpacRetrievedAt': {
+            'type': 'Property', 'value': {'@type': 'DateTime', '@value': sp._iso(NOW)}}}
+        assert sp.read_enclosures({k: v for k, v in attrs.items()}) == []
+
+    def test_empty_result_tolerates_absent_enclosures(self):
+        orion = MagicMock()
+        orion.delete_entity_attr.side_effect = requests.HTTPError(response=resp(404))
+        r = sp.refresh_parcel('acme', self.URN, geometry=PARCEL, client=FakeClient(features=[]),
+                              orion=orion)
+        assert r == {'status': 'updated', 'enclosures': []}
+        orion.append_entity_attrs.assert_called_once()
+
+    def test_empty_result_delete_failure_writes_nothing(self):
+        orion = MagicMock()
+        orion.delete_entity_attr.side_effect = requests.HTTPError(response=resp(500))
+        r = sp.refresh_parcel('acme', self.URN, geometry=PARCEL, client=FakeClient(features=[]),
+                              orion=orion)
+        assert r['status'] == 'error'
+        orion.append_entity_attrs.assert_not_called()
 
     def test_reads_geometry_from_entity(self):
         orion = MagicMock()
