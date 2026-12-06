@@ -204,6 +204,23 @@ class TestReadTolerance:
     def test_absent_is_none(self):
         assert sp.read_enclosures({'id': 'x'}) is None
 
+    @pytest.mark.parametrize('name', list(sp.RETRIEVED_ALIASES))
+    def test_retrieved_without_enclosures_is_empty(self, name):
+        # No enclosures overlap: only the retrieval date is stored (the broker
+        # refuses an empty array).
+        ent = {name: {'type': 'Property',
+                      'value': {'@type': 'DateTime', '@value': '2026-12-06T10:00:00Z'}}}
+        assert sp.read_enclosures(ent) == []
+
+    def test_stored_empty_list_is_still_empty(self):
+        ent = {'sigpacEnclosures': {'type': 'Property', 'value': []}}
+        assert sp.read_enclosures(ent) == []
+
+    def test_enclosures_win_over_retrieved_date(self):
+        ent = {'sigpacEnclosures': {'type': 'Property', 'value': {'reference': 'a'}},
+               'sigpacRetrievedAt': {'type': 'Property', 'value': '2026-12-06T10:00:00Z'}}
+        assert sp.read_enclosures(ent) == [{'reference': 'a'}]
+
 
 class TestRefresh:
     URN = 'urn:ngsi-ld:AgriParcel:acme-1'
@@ -247,6 +264,15 @@ class TestRefresh:
         orion.get_entity.return_value = {'location': {'type': 'GeoProperty', 'value': PARCEL}}
         r = sp.refresh_parcel('acme', self.URN, client=FakeClient(), orion=orion, now=NOW)
         assert r['status'] == 'updated'
+
+    def test_only_if_missing_skips_retrieved_without_enclosures(self):
+        orion = MagicMock()
+        orion.get_entity.return_value = {
+            'sigpacRetrievedAt': {'type': 'Property', 'value': '2026-12-06T10:00:00Z'}}
+        r = sp.refresh_parcel('acme', self.URN, client=FakeClient(), orion=orion,
+                              only_if_missing=True)
+        assert r['reason'] == 'already_present'
+        orion.append_entity_attrs.assert_not_called()
 
     def test_only_if_missing_skips_present(self):
         orion = MagicMock()

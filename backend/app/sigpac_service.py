@@ -49,6 +49,16 @@ ATTR_ALIASES = (
     'https://uri.etsi.org/ngsi-ld/default-context/sigpacEnclosures',
 )
 
+# When the enclosures were last retrieved (DateTime). Written on every successful
+# lookup; with no enclosure overlapping, it is the only attribute stored, because
+# the context broker refuses an empty array. Present without enclosures = none.
+RETRIEVED_ATTR = 'sigpacRetrievedAt'
+RETRIEVED_ALIASES = (
+    RETRIEVED_ATTR,
+    'https://nkz-os.org/ns/sigpacRetrievedAt',
+    'https://uri.etsi.org/ngsi-ld/default-context/sigpacRetrievedAt',
+)
+
 # Spain outline (Natural Earth, public domain; see the file's properties), buffered ~2 km.
 _OUTLINE_PATH = os.path.join(os.path.dirname(__file__), 'geometry_data', 'spain_outline.geojson')
 _outline = None
@@ -332,7 +342,11 @@ def attribute_payload(enclosures: list[dict]) -> dict:
 
 
 def read_enclosures(entity: Optional[dict]) -> Optional[list[dict]]:
-    """Stored enclosures from an Orion entity, whichever name Orion used; None if absent."""
+    """Stored enclosures from an Orion entity, whichever name Orion used.
+
+    None when never retrieved; [] when retrieved and none overlap (only the
+    retrieval date stored, or an empty list stored by earlier versions).
+    """
     if not isinstance(entity, dict):
         return None
     for name in ATTR_ALIASES:
@@ -344,6 +358,8 @@ def read_enclosures(entity: Optional[dict]) -> Optional[list[dict]]:
             return [value]      # Orion-LD compacts a one-element array to the bare element
         if isinstance(value, list):
             return value
+    if any(entity.get(name) is not None for name in RETRIEVED_ALIASES):
+        return []
     return None
 
 
