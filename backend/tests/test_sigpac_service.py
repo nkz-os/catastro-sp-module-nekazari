@@ -204,6 +204,23 @@ class TestReadTolerance:
     def test_absent_is_none(self):
         assert sp.read_enclosures({'id': 'x'}) is None
 
+    @pytest.mark.parametrize('name', list(sp.RETRIEVED_ALIASES))
+    def test_retrieved_without_enclosures_is_empty(self, name):
+        # No enclosures overlap: only the retrieval date is stored (the broker
+        # refuses an empty array).
+        ent = {name: {'type': 'Property',
+                      'value': {'@type': 'DateTime', '@value': '2026-12-06T10:00:00Z'}}}
+        assert sp.read_enclosures(ent) == []
+
+    def test_stored_empty_list_is_still_empty(self):
+        ent = {'sigpacEnclosures': {'type': 'Property', 'value': []}}
+        assert sp.read_enclosures(ent) == []
+
+    def test_enclosures_win_over_retrieved_date(self):
+        ent = {'sigpacEnclosures': {'type': 'Property', 'value': {'reference': 'a'}},
+               'sigpacRetrievedAt': {'type': 'Property', 'value': '2026-12-06T10:00:00Z'}}
+        assert sp.read_enclosures(ent) == [{'reference': 'a'}]
+
 
 class TestRefresh:
     URN = 'urn:ngsi-ld:AgriParcel:acme-1'
@@ -217,7 +234,10 @@ class TestRefresh:
         assert urn == self.URN
         assert attrs['sigpacEnclosures']['source']['value'] == 'fega_sigpac'
         assert len(attrs['sigpacEnclosures']['value']) == 4
+        assert attrs['sigpacRetrievedAt'] == {
+            'type': 'Property', 'value': {'@type': 'DateTime', '@value': sp._iso(NOW)}}
         assert orion.append_entity_attrs.call_args.kwargs == {'overwrite': True}
+        orion.delete_entity_attr.assert_not_called()
 
     def test_fega_failure_does_not_write(self):
         orion = MagicMock()
@@ -236,17 +256,52 @@ class TestRefresh:
         c.candidates_in_bbox.assert_not_called()
         orion.append_entity_attrs.assert_not_called()
 
-    def test_empty_result_overwrites_with_empty_list(self):
+    def test_empty_result_stores_only_the_retrieval_date(self):
+        # The context broker refuses an empty array: none overlapping = enclosures
+        # absent (a previous value removed under every name) + the retrieval date.
         orion = MagicMock()
-        sp.refresh_parcel('acme', self.URN, geometry=PARCEL, client=FakeClient(features=[]),
-                          orion=orion)
-        assert orion.append_entity_attrs.call_args.args[1]['sigpacEnclosures']['value'] == []
+        r = sp.refresh_parcel('acme', self.URN, geometry=PARCEL, client=FakeClient(features=[]),
+                              orion=orion, now=NOW)
+        assert r == {'status': 'updated', 'enclosures': []}
+        calls = [c[0] for c in orion.mock_calls]
+        assert calls == ['delete_entity_attr'] * len(sp.ATTR_ALIASES) + ['append_entity_attrs']
+        assert [c.args for c in orion.delete_entity_attr.call_args_list] == [
+            (self.URN, name) for name in sp.ATTR_ALIASES]
+        urn, attrs = orion.append_entity_attrs.call_args.args
+        assert attrs == {'sigpacRetrievedAt': {
+            'type': 'Property', 'value': {'@type': 'DateTime', '@value': sp._iso(NOW)}}}
+        assert sp.read_enclosures({k: v for k, v in attrs.items()}) == []
+
+    def test_empty_result_tolerates_absent_enclosures(self):
+        orion = MagicMock()
+        orion.delete_entity_attr.side_effect = requests.HTTPError(response=resp(404))
+        r = sp.refresh_parcel('acme', self.URN, geometry=PARCEL, client=FakeClient(features=[]),
+                              orion=orion)
+        assert r == {'status': 'updated', 'enclosures': []}
+        orion.append_entity_attrs.assert_called_once()
+
+    def test_empty_result_delete_failure_writes_nothing(self):
+        orion = MagicMock()
+        orion.delete_entity_attr.side_effect = requests.HTTPError(response=resp(500))
+        r = sp.refresh_parcel('acme', self.URN, geometry=PARCEL, client=FakeClient(features=[]),
+                              orion=orion)
+        assert r['status'] == 'error'
+        orion.append_entity_attrs.assert_not_called()
 
     def test_reads_geometry_from_entity(self):
         orion = MagicMock()
         orion.get_entity.return_value = {'location': {'type': 'GeoProperty', 'value': PARCEL}}
         r = sp.refresh_parcel('acme', self.URN, client=FakeClient(), orion=orion, now=NOW)
         assert r['status'] == 'updated'
+
+    def test_only_if_missing_skips_retrieved_without_enclosures(self):
+        orion = MagicMock()
+        orion.get_entity.return_value = {
+            'sigpacRetrievedAt': {'type': 'Property', 'value': '2026-12-06T10:00:00Z'}}
+        r = sp.refresh_parcel('acme', self.URN, client=FakeClient(), orion=orion,
+                              only_if_missing=True)
+        assert r['reason'] == 'already_present'
+        orion.append_entity_attrs.assert_not_called()
 
     def test_only_if_missing_skips_present(self):
         orion = MagicMock()

@@ -137,6 +137,19 @@ class TestBackfill:
         rt.run_backfill('acme', force=True, orion=orion)
         assert calls == ['urn:ngsi-ld:AgriParcel:a', 'urn:ngsi-ld:AgriParcel:b']
 
+    def test_run_backfill_skips_retrieved_without_enclosures(self, monkeypatch):
+        orion = MagicMock()
+        orion.query_entities.return_value = [
+            {'id': 'urn:ngsi-ld:AgriParcel:a', 'location': {'type': 'GeoProperty', 'value': PARCEL},
+             'https://nkz-os.org/ns/sigpacRetrievedAt': {
+                 'type': 'Property', 'value': {'@type': 'DateTime', '@value': '2026-12-06T10:00:00Z'}}},
+        ]
+        calls = []
+        monkeypatch.setattr(rt.svc, 'refresh_parcel',
+                            lambda t, u, g, **k: calls.append(u) or {'status': 'updated'})
+        assert rt.run_backfill('acme', orion=orion) == {'updated': 0, 'skipped': 1, 'error': 0}
+        assert calls == []
+
     def test_backfill_job_logs_and_survives_errors(self, monkeypatch, caplog):
         monkeypatch.setattr(rt, 'run_backfill', MagicMock(side_effect=RuntimeError('orion down')))
         with caplog.at_level('ERROR'):
