@@ -60,20 +60,26 @@ class CadastralCache:
                 socket_connect_timeout=5,
                 socket_timeout=5
             )
-            # Test connection
-            self._redis.ping()
             self._available = True
-            logger.info(f"Redis cache initialized successfully")
         except ImportError:
             logger.warning("Redis package not installed, caching disabled")
             self._available = False
         except Exception as e:
-            logger.warning(f"Redis connection failed, caching disabled: {e}")
+            logger.warning(f"Redis client could not be created, caching disabled: {e}")
             self._available = False
+        if not self._available:
+            return
+        # The client reconnects on every command, so Redis being down now only
+        # means misses until it is back.
+        try:
+            self._redis.ping()
+            logger.info("Redis cache initialized successfully")
+        except Exception as e:
+            logger.warning(f"Redis not reachable yet, cache misses until it is: {e}")
     
     @property
     def is_available(self) -> bool:
-        """Check if Redis is available."""
+        """True when a client exists. Redis itself may be down: calls then miss."""
         return self._available
     
     def _coord_key(self, lat: float, lon: float, precision: int = 6) -> str:
