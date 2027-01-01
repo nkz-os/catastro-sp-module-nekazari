@@ -18,6 +18,7 @@ import os
 import hashlib
 import hmac
 import logging
+import re
 import time
 from functools import wraps
 
@@ -34,9 +35,13 @@ def _secret() -> str:
 
 def assert_configured() -> None:
     """Stop the process when the gateway signature cannot be checked (never run open)."""
-    if not _secret():
+    if not _secret().strip():
         logger.critical('HMAC_SECRET is empty: refusing to start (gateway signatures cannot be verified)')
         raise RuntimeError('HMAC_SECRET is required')
+    override = os.getenv('SKIP_AUTH_PREFIXES')
+    if override is not None and _parse_prefixes(override) != SKIP_AUTH_PREFIXES:
+        logger.critical('SKIP_AUTH_PREFIXES=%r: refusing to start (the public paths are fixed)', override)
+        raise RuntimeError('SKIP_AUTH_PREFIXES cannot be changed')
     flag = os.getenv('REQUIRE_HMAC_SIGNATURE', 'true').strip().lower()
     if flag != 'true':
         logger.critical('REQUIRE_HMAC_SIGNATURE=%r: refusing to start (the signature is always required)', flag)
@@ -46,12 +51,15 @@ def assert_configured() -> None:
 # ---------------------------------------------------------------------------
 # Public-prefix check
 # ---------------------------------------------------------------------------
-# Endpoints starting with these prefixes skip auth entirely.
-SKIP_AUTH_PREFIXES = tuple(
-    p.strip()
-    for p in os.getenv('SKIP_AUTH_PREFIXES', '/health,/readyz,/orion/').split(',')
-    if p.strip()
-)
+# Endpoints starting with these prefixes skip require_auth (they carry their own checks).
+# Fixed in code: an environment override could open every route, so assert_configured refuses one.
+
+
+def _parse_prefixes(value: str) -> tuple:
+    return tuple(p.strip() for p in value.split(',') if p.strip())
+
+
+SKIP_AUTH_PREFIXES = ('/health', '/readyz', '/orion/')
 
 
 def _should_skip_auth(path: str) -> bool:
@@ -103,6 +111,9 @@ def generate_hmac_signature(token: str, tenant_id: str) -> str:
     return f'{sig}:{timestamp}'
 
 
+_TIMESTAMP = re.compile(r'[1-9][0-9]{0,19}')  # ASCII epoch seconds, as the gateway writes them
+
+
 def _validate_hmac(signature: str, token: str, tenant_id: str) -> bool:
     """Validate an HMAC signature against the canonical platform format.
 
@@ -121,6 +132,9 @@ def _validate_hmac(signature: str, token: str, tenant_id: str) -> bool:
             return False
 
         provided_sig, timestamp_str = parts
+        if not _TIMESTAMP.fullmatch(timestamp_str):
+            logger.warning('Invalid HMAC signature timestamp')
+            return False
         timestamp = int(timestamp_str)
 
         # Check 5-minute window
@@ -191,8 +205,9 @@ def require_auth(f):
             if not isinstance(user_id, str) or not user_id:
                 return jsonify({'error': 'Invalid token'}), 401
         else:
-            # Signed over an empty token: a platform service holding HMAC_SECRET.
-            user_id = f"service:{request.headers.get('X-User-ID', '').strip() or 'internal'}"
+            # Signed over an empty token: a platform service holding HMAC_SECRET. X-User-ID is not
+            # signed, so it never names the caller.
+            user_id = 'service:platform'
 
         g.current_user = current_user
         g.tenant_id = tenant_id
@@ -214,14 +229,6 @@ def _get_bearer_token() -> str:
     if auth_header.startswith('Bearer '):
         return auth_header.split(' ', 1)[1].strip()
     return ''
-
-
-def _get_request_token():
-    """Extract JWT token from Authorization header or httpOnly cookie (forwarded to entity-manager)."""
-    auth_header = request.headers.get('Authorization')
-    if auth_header and auth_header.startswith('Bearer '):
-        return auth_header.split(' ', 1)[1]
-    return request.cookies.get('nkz_token')
 
 
 def get_current_user():

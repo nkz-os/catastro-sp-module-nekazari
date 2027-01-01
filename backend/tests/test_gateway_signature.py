@@ -90,9 +90,38 @@ def test_good_signature_passes_and_the_user_is_the_signed_token_subject(probe):
 
 
 def test_a_service_call_signed_over_an_empty_token_is_a_service_identity(probe):
-    r = probe.get(URL, headers=signed('tenant-a', sub=None, user_header='entity-manager'))
+    r = probe.get(URL, headers=signed('tenant-a', sub=None, user_header='someone-unsigned'))
     assert r.status_code == 200
-    assert r.get_json() == {'tenant': 'tenant-a', 'user': 'service:entity-manager'}
+    assert r.get_json() == {'tenant': 'tenant-a', 'user': 'service:platform'}  # X-User-ID is unsigned
+
+
+@pytest.mark.parametrize('spelling', ['+{ts}', ' {ts}', '0{ts}', '{ts} ', '\u0661{ts}', '-{ts}', ''])
+def test_only_the_canonical_timestamp_spelling_verifies(probe, spelling):
+    token = user_token('user-1', 'tenant-a')
+    ts = int(time.time())
+    raw = spelling.format(ts=ts)
+    import hashlib
+    import hmac as _hmac
+    import os
+    sig = _hmac.new(os.environ['HMAC_SECRET'].encode(), f'{token}|tenant-a|{int(ts)}'.encode(),
+                    hashlib.sha256).hexdigest()
+    r = probe.get(URL, headers={'X-Tenant-ID': 'tenant-a', 'Authorization': f'Bearer {token}',
+                                'X-Auth-Signature': f'{sig}:{raw}'})
+    assert r.status_code == 401
+
+
+def test_a_signed_but_expired_token_is_401(probe):
+    import jwt
+    token = jwt.encode({'sub': 'user-1', 'exp': int(time.time()) - 10}, 'k' * 32, algorithm='HS256')
+    r = probe.get(URL, headers={'X-Tenant-ID': 'tenant-a', 'Authorization': f'Bearer {token}',
+                                'X-Auth-Signature': signature(token, 'tenant-a')})
+    assert r.status_code == 401
+
+
+def test_non_ascii_headers_are_401_not_500(probe):
+    h = signed('tenant-a')
+    h['X-Auth-Signature'] = 'é' * 64 + ':1'
+    assert probe.get(URL, headers=h).status_code == 401
 
 
 def test_module_user_route_refuses_an_unsigned_request():
@@ -114,6 +143,24 @@ def test_startup_refuses_the_signature_switched_off(monkeypatch):
     monkeypatch.setenv('REQUIRE_HMAC_SIGNATURE', 'false')
     with pytest.raises(RuntimeError, match='REQUIRE_HMAC_SIGNATURE'):
         am.assert_configured()
+
+
+def test_startup_refuses_a_blank_secret(monkeypatch):
+    monkeypatch.setenv('HMAC_SECRET', '   ')
+    with pytest.raises(RuntimeError, match='HMAC_SECRET'):
+        am.assert_configured()
+
+
+@pytest.mark.parametrize('value', ['/', '/api/', '/health,/readyz,/orion/,/api/cadastral-api'])
+def test_startup_refuses_changed_public_paths(monkeypatch, value):
+    monkeypatch.setenv('SKIP_AUTH_PREFIXES', value)
+    with pytest.raises(RuntimeError, match='SKIP_AUTH_PREFIXES'):
+        am.assert_configured()
+
+
+def test_startup_accepts_the_default_public_paths_spelled_out(monkeypatch):
+    monkeypatch.setenv('SKIP_AUTH_PREFIXES', '/health,/readyz,/orion/')
+    am.assert_configured()
 
 
 def test_startup_accepts_a_configured_secret():

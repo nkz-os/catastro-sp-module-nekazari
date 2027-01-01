@@ -278,6 +278,16 @@ def test_place_names_is_bounded(monkeypatch):
     assert time.monotonic() - start < 0.5
 
 
+def test_create_never_forwards_an_unsigned_cookie_token(env):
+    client, _, created, _ = env
+    client.set_cookie('nkz_token', 'cookie-token')
+    r = client.post(CREATE, json={'references': [A]},
+                    headers=signed('tenant-a', sub=None))
+    assert r.status_code == 401
+    assert r.get_json()['error'] == 'user_token_required'
+    assert created == []
+
+
 def test_create_without_user_token_is_401_and_creates_nothing(env):
     client, _, created, _ = env
     r = client.post(CREATE, json={'references': [A]},
