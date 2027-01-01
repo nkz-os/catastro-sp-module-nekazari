@@ -29,11 +29,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'task-queue'))
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-# Use simple authentication middleware (trusts API Gateway validation)
-from auth_middleware import require_auth, get_current_user, get_current_tenant
+# Gateway-signature middleware: every user route requires X-Auth-Signature.
+from auth_middleware import assert_configured, require_auth, get_current_user, get_current_tenant
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# Never start unable to verify the gateway signature.
+assert_configured()
 
 app = Flask(__name__)
 _cors_origins = [o.strip() for o in os.getenv('CORS_ORIGINS', 'http://localhost:3000,http://localhost:5173').split(',') if o.strip()]
