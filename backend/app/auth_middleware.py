@@ -2,14 +2,17 @@
 # =============================================================================
 # Authentication Middleware for Catastro Spain Module
 # =============================================================================
-# Trusts API Gateway validation + validates X-Auth-Signature HMAC.
+# Every user route requires the gateway's X-Auth-Signature (HMAC over the
+# exact bearer token and tenant, canonical platform format). No signature, or
+# a signature that does not verify, is a 401, with or without a token.
 #
-# Per AGENTS.md:
-#   backends run REQUIRE_HMAC_SIGNATURE=true, so require_auth rejects
-#   unsigned requests with a SILENT 401.
+# Identity comes only from what the signature covers: the tenant is the signed
+# X-Tenant-ID; the user is the `sub` of the signed token (the gateway validated
+# that exact token before signing it, so its claims are read without a second
+# JWKS check). A call signed over an empty token is a platform service.
 #
-# JWT decoding via PyJWT (verify against API Gateway's validation).
-# HMAC signature uses HMAC_SECRET shared with api-gateway + entity-manager.
+# HMAC_SECRET is mandatory: assert_configured() stops the process at startup
+# when it is empty or when REQUIRE_HMAC_SIGNATURE is anything but "true".
 
 import os
 import hashlib
@@ -25,8 +28,19 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-HMAC_SECRET = os.getenv('HMAC_SECRET', '')
-REQUIRE_HMAC = os.getenv('REQUIRE_HMAC_SIGNATURE', 'true').lower() == 'true'
+def _secret() -> str:
+    return os.getenv('HMAC_SECRET', '')
+
+
+def assert_configured() -> None:
+    """Stop the process when the gateway signature cannot be checked (never run open)."""
+    if not _secret():
+        logger.critical('HMAC_SECRET is empty: refusing to start (gateway signatures cannot be verified)')
+        raise RuntimeError('HMAC_SECRET is required')
+    flag = os.getenv('REQUIRE_HMAC_SIGNATURE', 'true').strip().lower()
+    if flag != 'true':
+        logger.critical('REQUIRE_HMAC_SIGNATURE=%r: refusing to start (the signature is always required)', flag)
+        raise RuntimeError('REQUIRE_HMAC_SIGNATURE must be true')
 
 
 # ---------------------------------------------------------------------------
@@ -60,12 +74,13 @@ def _should_skip_auth(path: str) -> bool:
 
 def _generate_timestamped_signature(token: str, tenant_id: str, timestamp: int) -> str:
     """Generate HMAC-SHA256 signature for given token+tenant+timestamp."""
-    if not HMAC_SECRET:
+    secret = _secret()
+    if not secret:
         return ''
     # Pipe separator matches keycloak_auth.py
     payload = f'{token}|{tenant_id}|{timestamp}'
     return hmac.new(
-        HMAC_SECRET.encode(),
+        secret.encode(),
         payload.encode(),
         hashlib.sha256,
     ).hexdigest()
@@ -81,23 +96,23 @@ def generate_hmac_signature(token: str, tenant_id: str) -> str:
     Returns:
         Empty string if HMAC_SECRET not configured, else "{sig}:{timestamp}".
     """
-    if not HMAC_SECRET:
+    if not _secret():
         return ''
     timestamp = int(time.time())
     sig = _generate_timestamped_signature(token, tenant_id, timestamp)
     return f'{sig}:{timestamp}'
 
 
-def _validate_hmac(signature: str, token: str, tenant_id: str, user_id: str) -> bool:
+def _validate_hmac(signature: str, token: str, tenant_id: str) -> bool:
     """Validate an HMAC signature against the canonical platform format.
 
     Parses "{sig}:{timestamp}", verifies HMAC and checks timestamp is
     within 5-minute window (matching keycloak_auth.py:verify_hmac_signature).
 
-    Returns True when valid or when HMAC validation is disabled.
+    False when anything is missing or does not verify; never True by default.
     """
-    if not REQUIRE_HMAC or not HMAC_SECRET:
-        return True  # validation disabled
+    if not _secret() or not signature:
+        return False
 
     try:
         parts = signature.split(':')
@@ -114,9 +129,9 @@ def _validate_hmac(signature: str, token: str, tenant_id: str, user_id: str) -> 
             return False
 
         expected = _generate_timestamped_signature(token, tenant_id, timestamp)
-        return hmac.compare_digest(provided_sig, expected)
+        return hmac.compare_digest(provided_sig.encode(), expected.encode())
 
-    except (ValueError, IndexError) as e:
+    except (ValueError, IndexError, UnicodeEncodeError) as e:
         logger.warning('HMAC validation error: %s', e)
         return False
 
@@ -129,75 +144,61 @@ def require_auth(f):
     """
     Authentication decorator for Flask routes.
 
-    Validates:
+    Validates, for every path outside SKIP_AUTH_PREFIXES:
       1. X-Tenant-ID header (mandatory)
-      2. X-User-Id header (mandatory for HMAC)
-      3. X-Auth-Signature HMAC (mandatory when REQUIRE_HMAC=true)
+      2. X-Auth-Signature over the bearer token (or "" for a service call) and that tenant
+         (mandatory, always: no signature or a bad one is 401, token or not)
 
-    Stores extracted info in Flask *g* for route handlers:
-      g.tenant_id, g.user_id, g.current_user (JWT payload).
+    Stores in Flask *g*: g.tenant_id (signed header), g.user_id (`sub` of the signed token,
+    or ``service:<caller>`` for a call signed over an empty token), g.current_user (claims).
     """
     @wraps(f)
     def decorated_function(*args, **kwargs):
-        # ---- Skip auth for public endpoints ----
+        # ---- Skip auth for public endpoints (their own checks: /orion/* verify_notification) ----
         path = request.path
         if _should_skip_auth(path):
             logger.debug('Skipping auth for public path: %s', path)
             return f(*args, **kwargs)
 
-        # ---- Headers from API Gateway ----
-        token = _get_request_token()
-        tenant_id = request.headers.get('X-Tenant-ID')
-        user_id = request.headers.get('X-User-ID')
-        signature = request.headers.get('X-Auth-Signature')
+        tenant_id = request.headers.get('X-Tenant-ID', '')
+        signature = request.headers.get('X-Auth-Signature', '')
+        bearer = _get_bearer_token()
 
-        # ---- Tenant ----
         if not tenant_id:
             logger.warning('Missing X-Tenant-ID')
             return jsonify({'error': 'Missing X-Tenant-ID'}), 401
 
-        # ---- HMAC signature validation ----
-        if REQUIRE_HMAC and HMAC_SECRET:
-            if signature:
-                token_for_hmac = token or ''
-                if not _validate_hmac(signature, token_for_hmac, tenant_id, user_id or ''):
-                    logger.warning(
-                        'Invalid X-Auth-Signature for tenant %s',
-                        tenant_id,
-                    )
-                    return jsonify({'error': 'Missing or invalid signature'}), 401
-            elif not token:
-                logger.warning(
-                    'Missing X-Auth-Signature and JWT for tenant %s',
-                    tenant_id,
-                )
-                return jsonify({'error': 'Missing or invalid signature'}), 401
+        # ---- Gateway signature: always required ----
+        if not _validate_hmac(signature, bearer, tenant_id):
+            logger.warning('Missing or invalid X-Auth-Signature for tenant %s', tenant_id)
+            return jsonify({'error': 'Missing or invalid signature'}), 401
 
-        # ---- JWT decode (best-effort for user info) ----
+        # ---- Identity, only from what the signature covers ----
         current_user = None
-        if token:
-            try:
-                import jwt as pyjwt
+        if bearer:
+            import jwt as pyjwt
 
+            try:
+                # The signature covers this exact token: the gateway validated it before signing.
                 current_user = pyjwt.decode(
-                    token,
+                    bearer,
                     options={'verify_signature': False, 'verify_exp': True},
                 )
-                if not user_id:
-                    user_id = current_user.get('sub')
-            except Exception:
-                logger.debug('Could not decode JWT (proceeding anyway)')
+            except Exception:  # noqa: BLE001 - the gateway only signs JWTs
+                logger.warning('Signed token is not a valid JWT for tenant %s', tenant_id)
+                return jsonify({'error': 'Invalid token'}), 401
+            user_id = current_user.get('sub')
+            if not isinstance(user_id, str) or not user_id:
+                return jsonify({'error': 'Invalid token'}), 401
+        else:
+            # Signed over an empty token: a platform service holding HMAC_SECRET.
+            user_id = f"service:{request.headers.get('X-User-ID', '').strip() or 'internal'}"
 
-        # ---- Store in Flask g ----
         g.current_user = current_user
         g.tenant_id = tenant_id
-        g.user_id = user_id or 'unknown'
+        g.user_id = user_id
 
-        logger.info(
-            'Auth OK: tenant=%s user=%s',
-            g.tenant_id,
-            g.user_id,
-        )
+        logger.info('Auth OK: tenant=%s user=%s', g.tenant_id, g.user_id)
         return f(*args, **kwargs)
 
     return decorated_function
@@ -207,8 +208,16 @@ def require_auth(f):
 # Helpers for route handlers
 # ---------------------------------------------------------------------------
 
+def _get_bearer_token() -> str:
+    """The token the gateway forwards and signs (Authorization: Bearer), or ""."""
+    auth_header = request.headers.get('Authorization', '')
+    if auth_header.startswith('Bearer '):
+        return auth_header.split(' ', 1)[1].strip()
+    return ''
+
+
 def _get_request_token():
-    """Extract JWT token from Authorization header or httpOnly cookie."""
+    """Extract JWT token from Authorization header or httpOnly cookie (forwarded to entity-manager)."""
     auth_header = request.headers.get('Authorization')
     if auth_header and auth_header.startswith('Bearer '):
         return auth_header.split(' ', 1)[1]

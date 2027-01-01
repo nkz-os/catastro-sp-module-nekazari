@@ -11,6 +11,8 @@ from app import sigpac_routes as rt
 from app.cadastral_api import app
 from nkz_platform_sdk.notify_auth import notification_token
 
+from gateway_auth import signed
+
 PARCEL = mapping(box(-2.0335, 42.6684, -2.0315, 42.6696))
 SECRET = 'unit-test-secret'
 
@@ -53,7 +55,7 @@ def test_refresh_ok_includes_attribution(client, monkeypatch):
     monkeypatch.setattr(rt.svc, 'refresh_parcel', MagicMock(
         return_value={'status': 'updated', 'enclosures': []}))
     r = client.post('/api/cadastral-api/parcels/p1/sigpac/refresh',
-                    headers={'X-Tenant-ID': 'acme'}, json={'onlyIfMissing': True})
+                    headers=signed('acme'), json={'onlyIfMissing': True})
     assert r.status_code == 200
     assert r.get_json()['source']['license'] == 'CC BY 4.0'
     args = rt.svc.refresh_parcel.call_args
@@ -63,14 +65,14 @@ def test_refresh_ok_includes_attribution(client, monkeypatch):
 
 def test_refresh_error_is_502(client, monkeypatch):
     monkeypatch.setattr(rt.svc, 'refresh_parcel', MagicMock(return_value={'status': 'error'}))
-    r = client.post('/api/cadastral-api/parcels/p1/sigpac/refresh', headers={'X-Tenant-ID': 'acme'})
+    r = client.post('/api/cadastral-api/parcels/p1/sigpac/refresh', headers=signed('acme'))
     assert r.status_code == 502
 
 
 def test_refresh_404_when_parcel_missing(client, monkeypatch):
     monkeypatch.setattr('app.orion_client.get_entity', lambda *a, **k: None)
     m = MagicMock(); monkeypatch.setattr(rt.svc, 'refresh_parcel', m)
-    r = client.post('/api/cadastral-api/parcels/p1/sigpac/refresh', headers={'X-Tenant-ID': 'acme'})
+    r = client.post('/api/cadastral-api/parcels/p1/sigpac/refresh', headers=signed('acme'))
     assert r.status_code == 404
     m.assert_not_called()
 
@@ -78,21 +80,21 @@ def test_refresh_404_when_parcel_missing(client, monkeypatch):
 def test_refresh_404_for_other_entity_types(client, monkeypatch):
     monkeypatch.setattr('app.orion_client.get_entity',
                         lambda *a, **k: {'id': 'urn:ngsi-ld:Device:x', 'type': 'Device'})
-    r = client.post('/api/cadastral-api/parcels/x/sigpac/refresh', headers={'X-Tenant-ID': 'acme'})
+    r = client.post('/api/cadastral-api/parcels/x/sigpac/refresh', headers=signed('acme'))
     assert r.status_code == 404
 
 
 def test_refresh_is_bounded_and_answers_202(client, monkeypatch):
     monkeypatch.setattr(rt, '_executor', NeverExecutor())
     monkeypatch.setattr(rt, 'REFRESH_WAIT_S', 0.01)
-    r = client.post('/api/cadastral-api/parcels/p1/sigpac/refresh', headers={'X-Tenant-ID': 'acme'})
+    r = client.post('/api/cadastral-api/parcels/p1/sigpac/refresh', headers=signed('acme'))
     assert r.status_code == 202 and r.get_json()['status'] == 'pending'
 
 
 def test_get_reads_full_iri_attribute(client, monkeypatch):
     ent = {'https://nkz-os.org/ns/sigpacEnclosures': {'type': 'Property', 'value': [{'reference': 'r'}]}}
     monkeypatch.setattr('app.orion_client.get_entity', lambda *a, **k: ent)
-    r = client.get('/api/cadastral-api/parcels/p1/sigpac', headers={'X-Tenant-ID': 'acme'})
+    r = client.get('/api/cadastral-api/parcels/p1/sigpac', headers=signed('acme'))
     assert r.get_json()['enclosures'] == [{'reference': 'r'}]
 
 
