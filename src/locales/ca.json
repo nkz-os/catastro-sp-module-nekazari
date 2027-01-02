@@ -1,5 +1,6 @@
 {
   "sigpac": {
+    "sessionLost": "La sessió ha caducat. Torna a entrar per continuar.",
     "title": "Recintes SIGPAC",
     "update": "Actualitza SIGPAC",
     "updating": "S'està actualitzant...",

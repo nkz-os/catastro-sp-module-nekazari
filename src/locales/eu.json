@@ -1,5 +1,6 @@
 {
   "sigpac": {
+    "sessionLost": "Saioa iraungi da. Sartu berriro jarraitzeko.",
     "title": "SIGPAC errekintoak",
     "update": "Eguneratu SIGPAC",
     "updating": "Eguneratzen...",

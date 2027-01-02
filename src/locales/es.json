@@ -71,6 +71,7 @@
     "generic": "Error al procesar la parcela"
   },
   "sigpac": {
+    "sessionLost": "Tu sesión ha caducado. Vuelve a entrar para seguir.",
     "title": "Recintos SIGPAC",
     "update": "Actualizar SIGPAC",
     "updating": "Actualizando...",

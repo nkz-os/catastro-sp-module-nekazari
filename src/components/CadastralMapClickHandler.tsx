@@ -22,6 +22,7 @@ const SIGPAC_ENTITY_PREFIX = 'sigpac-selection:';
 /** Error from the SIGPAC routes -> translation key (and its params). */
 const sigpacErrorKey = (err: unknown): [string, Record<string, any>] => {
   if (err instanceof SigpacApiError) {
+    if (err.sessionLost) return ['sigpac.sessionLost', {}];
     if (err.status === 404) return ['sigpac.select.noEnclosure', {}];
     if (err.status === 409) return ['sigpac.select.taken', { ref: err.detail.reference }];
     if (err.status === 503) return ['sigpac.select.fega', {}];
