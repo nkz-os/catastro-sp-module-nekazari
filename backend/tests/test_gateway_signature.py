@@ -170,3 +170,17 @@ def test_startup_accepts_a_configured_secret():
 def test_an_empty_secret_never_validates(monkeypatch):
     monkeypatch.setenv('HMAC_SECRET', '')
     assert am._validate_hmac('abc:1', '', 'tenant-a') is False
+
+
+def test_an_unsigned_parcel_creation_is_refused_before_anything_is_written(monkeypatch):
+    # The screen sends a parcel creation again after a 401 and a renewal. That is safe only because a 401 comes
+    # before the route does anything: nothing is looked up, and no parcel is asked for.
+    from app import sigpac_routes
+    calls = []
+    monkeypatch.setattr(sigpac_routes, 'em_create_parcel', lambda *a, **k: calls.append('create') or 'p-1')
+    monkeypatch.setattr(sigpac_routes, '_tenant_parcels', lambda *a, **k: calls.append('read') or [])
+    client = module_app.test_client()
+    r = client.post('/api/cadastral-api/sigpac/parcels', json={'references': ['31:1:0:0:1:2:9']},
+                    headers={'X-Tenant-ID': 'tenant-a', 'Authorization': f'Bearer {user_token()}'})
+    assert r.status_code == 401
+    assert calls == []

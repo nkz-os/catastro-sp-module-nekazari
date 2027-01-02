@@ -2,7 +2,11 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation, useViewer } from '@nekazari/sdk';
 import { SlotShell } from '@nekazari/viewer-kit';
 import { Button } from '@nekazari/ui-kit';
-import { getSigpac, refreshSigpac, type SigpacEnclosure } from '../services/sigpacApi';
+import { getSigpac, refreshSigpac, SigpacApiError, type SigpacEnclosure } from '../services/sigpacApi';
+
+/** What a failed SIGPAC read or refresh shows: a lost session asks to log in again, never "failed". */
+const failure = (err: unknown): string =>
+  err instanceof SigpacApiError && err.sessionLost ? 'sigpac.sessionLost' : 'sigpac.error';
 
 const cadastralAccent = { base: '#A855F7', soft: '#F3E8FF', strong: '#7E22CE' };
 
@@ -25,7 +29,7 @@ export const SigpacPanel: React.FC = () => {
     let live = true;
     getSigpac(selectedEntityId as string)
       .then((r) => live && setItems(r.enclosures))
-      .catch(() => live && setMsg(t('sigpac.error')));
+      .catch((err) => live && setMsg(t(failure(err))));
     return () => {
       live = false;
     };
@@ -43,8 +47,8 @@ export const SigpacPanel: React.FC = () => {
         }, 15000);
       } else if (r.status === 'skipped' && r.reason === 'outside_spain') setMsg(t('sigpac.outside'));
       else setItems((r as any).enclosures ?? null);
-    } catch {
-      setMsg(t('sigpac.error'));
+    } catch (err) {
+      setMsg(t(failure(err)));
     } finally {
       setBusy(false);
     }

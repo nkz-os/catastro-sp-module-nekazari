@@ -1,5 +1,6 @@
 {
   "sigpac": {
+    "sessionLost": "A sua sessão expirou. Volte a entrar para continuar.",
     "title": "Recintos SIGPAC",
     "update": "Atualizar SIGPAC",
     "updating": "A atualizar...",

@@ -1,3 +1,5 @@
+import { NKZClient } from '@nekazari/sdk';
+
 export interface SigpacEnclosure {
   reference: string;
   overlapAreaHa: number;
@@ -19,24 +21,20 @@ export interface SigpacResult {
 const apiOrigin = (): string =>
   String((window as any).__ENV__?.VITE_API_URL ?? (import.meta as any).env?.VITE_API_URL ?? '').replace(/\/$/, '');
 
-const base = (parcelId: string): string =>
-  `${apiOrigin()}/api/cadastral-api/parcels/${encodeURIComponent(parcelId)}/sigpac`;
+/**
+ * Every SIGPAC call goes through the platform client: when the session has run out it asks the host to renew
+ * it and sends the request once more, so the first tap after the phone was asleep does not fail.
+ */
+const client = (): NKZClient => new NKZClient({ baseUrl: `${apiOrigin()}/api/cadastral-api` });
+
+const base = (parcelId: string): string => `/parcels/${encodeURIComponent(parcelId)}/sigpac`;
 
 export async function getSigpac(parcelId: string): Promise<SigpacResult> {
-  const res = await fetch(base(parcelId), { credentials: 'include' });
-  if (!res.ok) throw new Error(`sigpac ${res.status}`);
-  return res.json();
+  return call(() => client().get<SigpacResult>(base(parcelId)));
 }
 
 export async function refreshSigpac(parcelId: string): Promise<SigpacResult> {
-  const res = await fetch(`${base(parcelId)}/refresh`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: '{}',
-  });
-  if (!res.ok) throw new Error(`sigpac ${res.status}`);
-  return res.json();
+  return call(() => client().post<SigpacResult>(`${base(parcelId)}/refresh`, {}));
 }
 
 /** The recinto under a map click, as the backend summarises it. */
@@ -50,22 +48,39 @@ export interface EnclosureAt {
   inParcel: string | null;
 }
 
+/** A SIGPAC call that failed. ``status`` 0: the host's client did not say why (an older platform). */
 export class SigpacApiError extends Error {
   constructor(public status: number, public code?: string, public detail: Record<string, any> = {}) {
     super(`sigpac ${status}${code ? ` ${code}` : ''}`);
   }
+
+  /** The session ran out and could not be renewed: the person has to log in again. */
+  get sessionLost(): boolean {
+    return this.status === 401;
+  }
 }
 
-async function postJson<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${apiOrigin()}/api/cadastral-api${path}`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new SigpacApiError(res.status, data?.error, data);
-  return data as T;
+/**
+ * The platform client's failure as a SigpacApiError. Read by shape, not by class: the client comes from the
+ * host at run time, and an older host throws a plain Error (no status), which stays a generic failure.
+ */
+function sigpacError(err: unknown): SigpacApiError {
+  const e = err as { status?: unknown; body?: unknown } | null;
+  const status = typeof e?.status === 'number' ? e.status : 0;
+  const detail = e?.body && typeof e.body === 'object' ? (e.body as Record<string, any>) : {};
+  return new SigpacApiError(status, typeof detail.error === 'string' ? detail.error : undefined, detail);
+}
+
+async function call<T>(send: () => Promise<T>): Promise<T> {
+  try {
+    return await send();
+  } catch (err) {
+    throw sigpacError(err);
+  }
+}
+
+function postJson<T>(path: string, body: unknown): Promise<T> {
+  return call(() => client().post<T>(path, body));
 }
 
 export function enclosureAt(longitude: number, latitude: number): Promise<EnclosureAt> {

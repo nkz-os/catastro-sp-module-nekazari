@@ -71,6 +71,7 @@
     "generic": "Error processing parcel"
   },
   "sigpac": {
+    "sessionLost": "Your session has expired. Log in again to continue.",
     "title": "SIGPAC enclosures",
     "update": "Update SIGPAC",
     "updating": "Updating...",
